@@ -1,0 +1,29 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: incidentops
+  datasource:
+    url: jdbc:h2:file:./data/incidentops
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  h2:
+    console:
+      enabled: false
+  ai:
+    mcp:
+      server:
+        name: incidentops
+        version: 0.1.0
+        protocol: STREAMABLE
+        type: SYNC
+
+incidentops:
+  runbooks:
+    dir: ./runbooks
