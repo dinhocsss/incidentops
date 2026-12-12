@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+mvnw text eol=lf
+mvnw.cmd text eol=crlf
+

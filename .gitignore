@@ -1,0 +1,18 @@
+# Build artifacts
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# Local H2 database files
+data/
+*.mv.db
+*.trace.db
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.DS_Store
+Thumbs.db
