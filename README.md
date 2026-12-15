@@ -89,7 +89,7 @@ Adicione o servidor MCP na configuração de servidores MCP do Antigravity IDE (
 {
   "mcpServers": {
     "incidentops": {
-      "serverUrl": "http://localhost:8080/mcp"
+      "url": "http://localhost:8080/mcp"
     }
   }
 }
@@ -97,6 +97,28 @@ Adicione o servidor MCP na configuração de servidores MCP do Antigravity IDE (
 
 > Certifique-se de que o servidor Spring Boot esteja em execução antes de atualizar a lista de tools no IDE. Depois de conectado, você pode pedir ao agente algo como:
 > *"Estamos recebendo `SQLTransientConnectionException` no `order-service`. Busque runbooks e incidentes resolvidos relacionados, abra um incidente `CRITICAL` e registre os diagnósticos sem repetir verificações descartadas."*
+
+---
+
+## Demonstração
+
+### Agente de IA consumindo o servidor MCP (Antigravity IDE)
+
+![Agente no Antigravity IDE executando ferramentas MCP do IncidentOps](docs/screenshots/agente-utilizando-mcp.jpg)
+
+*Agente no Antigravity IDE invocando diretamente `search_runbooks` e `list_open_incidents` no servidor local `incidentops` e apresentando os 4 runbooks indexados.*
+
+### Busca determinística de runbooks no MCP Inspector
+
+![Chamada da tool search_runbooks no MCP Inspector](docs/screenshots/busca-deterministica-runbooks.jpg)
+
+*Execução da tool `search_runbooks` via MCP Inspector (Streamable HTTP) com `serviceName = "order-service"` e `errorCode = "SQLTransientConnectionException"`.*
+
+### Resultado ranqueado com score determinístico
+
+![Resultado JSON da busca determinística de runbooks no MCP Inspector](docs/screenshots/resultado-busca-deterministica-runbooks.jpg)
+
+*Resposta JSON retornada pelo servidor ranqueando o runbook `hikari-pool-exhausted` no topo com `score: 80` a partir dos boosts de serviço e código de erro.*
 
 ---
 
