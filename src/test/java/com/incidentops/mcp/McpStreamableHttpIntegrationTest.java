@@ -17,7 +17,10 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import javax.sql.DataSource;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -25,19 +28,24 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 class McpStreamableHttpIntegrationTest {
+
+    private static final Map<String, String> INITIAL_DATA_SNAPSHOT = snapshotDataDirectory();
 
     private static final String PROTOCOL_VERSION = "2025-03-26";
     private static final Set<String> EXPECTED_TOOL_NAMES = Set.of(
@@ -73,6 +81,9 @@ class McpStreamableHttpIntegrationTest {
 
     @Autowired
     private McpToolExecutor mcpToolExecutor;
+
+    @Autowired
+    private DataSource dataSource;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -391,6 +402,47 @@ class McpStreamableHttpIntegrationTest {
     }
 
     @Test
+    void getMcpListeningStreamFlushesSseHeadersImmediatelyAndClosesCleanly() throws Exception {
+        String sessionId = initializeMcpSession();
+
+        HttpRequest sseRequest = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/mcp"))
+                .timeout(Duration.ofSeconds(2))
+                .header("Accept", "text/event-stream")
+                .header("Mcp-Session-Id", sessionId)
+                .GET()
+                .build();
+
+        long startedNanos = System.nanoTime();
+        HttpResponse<InputStream> sseResponse = httpClient.send(
+                sseRequest,
+                HttpResponse.BodyHandlers.ofInputStream()
+        );
+        long elapsedMillis = Duration.ofNanos(System.nanoTime() - startedNanos).toMillis();
+
+        try (InputStream stream = sseResponse.body()) {
+            assertThat(sseResponse.statusCode()).isEqualTo(200);
+            assertThat(sseResponse.headers().firstValue("content-type").orElse(""))
+                    .startsWith("text/event-stream");
+            assertThat(elapsedMillis).isLessThan(2000L);
+            assertThat(stream).isNotNull();
+        }
+
+        HttpRequest deleteRequest = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/mcp"))
+                .timeout(Duration.ofSeconds(5))
+                .header("Mcp-Session-Id", sessionId)
+                .DELETE()
+                .build();
+
+        HttpResponse<String> deleteResponse = httpClient.send(
+                deleteRequest,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+        );
+        assertThat(deleteResponse.statusCode()).isBetween(200, 299);
+    }
+
+    @Test
     void h2ConsoleIsNotAccessibleAndDataDirectoryIsNotCreated() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/h2-console"))
@@ -401,7 +453,30 @@ class McpStreamableHttpIntegrationTest {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
         assertThat(response.statusCode()).isEqualTo(404);
-        assertThat(Files.exists(Path.of("data"))).isFalse();
+        try (Connection connection = dataSource.getConnection()) {
+            assertThat(connection.getMetaData().getURL()).startsWith("jdbc:h2:mem:");
+        }
+        assertThat(snapshotDataDirectory()).isEqualTo(INITIAL_DATA_SNAPSHOT);
+    }
+
+    private static Map<String, String> snapshotDataDirectory() {
+        Path dataDir = Path.of("data");
+        if (!Files.exists(dataDir)) {
+            return null;
+        }
+        Map<String, String> snapshot = new TreeMap<>();
+        try (Stream<Path> paths = Files.walk(dataDir)) {
+            for (Path path : paths.toList()) {
+                long size = Files.isRegularFile(path) ? Files.size(path) : -1L;
+                snapshot.put(
+                        dataDir.relativize(path).toString(),
+                        Files.getLastModifiedTime(path).toInstant() + ":" + size
+                );
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to snapshot ./data directory", ex);
+        }
+        return snapshot;
     }
 
     private String initializeMcpSession() throws Exception {
