@@ -19,6 +19,7 @@ flowchart TD
     end
 
     subgraph Transport["Transporte MCP — Spring AI 1.1.8 WebMVC"]
+        SseFilter["McpSseHeaderFlushFilter (flush headers GET /mcp SSE)"]
         Endpoint["Endpoint /mcp (STREAMABLE + SYNC)"]
     end
 
@@ -46,8 +47,9 @@ flowchart TD
         RunbookFiles["Pasta local ./runbooks/*.md (RunbookProperties)"]
     end
 
-    IDE -->|"JSON-RPC 2.0 + Mcp-Session-Id"| Endpoint
-    Inspector -->|"JSON-RPC 2.0 + Mcp-Session-Id"| Endpoint
+    IDE -->|"JSON-RPC 2.0 + Mcp-Session-Id"| SseFilter
+    Inspector -->|"JSON-RPC 2.0 + Mcp-Session-Id"| SseFilter
+    SseFilter --> Endpoint
 
     Endpoint --> RunbookTools
     Endpoint --> IncidentTools
@@ -76,7 +78,7 @@ flowchart TD
 | Pacote | Componentes Principais | Responsabilidade |
 | :--- | :--- | :--- |
 | `com.incidentops` | `IncidentOpsApplication` | Bootstrap Spring Boot e `@EnableConfigurationProperties(RunbookProperties.class)` |
-| `com.incidentops.config` | `RunbookProperties` | Bind de `incidentops.runbooks.dir` (default `./runbooks`) |
+| `com.incidentops.config` | `RunbookProperties`, `McpSseHeaderFlushFilter` | Bind de `incidentops.runbooks.dir` (default `./runbooks`) e flush imediato dos headers HTTP (`200 OK` / `text/event-stream`) no stream assíncrono `GET /mcp` |
 | `com.incidentops.domain` | `Incident`, `DiagnosticEntry`, `IncidentSeverity`, `IncidentStatus`, `DiagnosticResult`, `ErrorCode`, `IncidentOpsException` | Entidades JPA, invariantes de tamanho/validação e máquina de estados determinística |
 | `com.incidentops.repository` | `IncidentRepository`, `DiagnosticEntryRepository` | Queries JPQL otimizadas para paginação, fetch de tags, agregação `GROUP BY` e busca de duplicatas |
 | `com.incidentops.service` | `IncidentService`, `IncidentModels`, `RunbookService`, `RunbookParser`, `RunbookDocument`, `RunbookSearchResult`, `TextNormalizer` | Regras de negócio transacionais, materialização de DTOs internos, parsing YAML seguro e scoring determinístico |
@@ -226,7 +228,7 @@ sequenceDiagram
 
 | ID | Decisão | Implementação no Código | Justificativa Técnica |
 | :--- | :--- | :--- | :--- |
-| **ADR-01** | Transporte MCP `STREAMABLE` + `SYNC` em `/mcp` | `spring-ai-starter-mcp-server-webmvc` com `protocol: STREAMABLE` e `type: SYNC` em `application.yml` | Compatível com Antigravity IDE e MCP Inspector. Evita HTTP+SSE legado (depreciado) e evita STDIO (que gera conflitos de lock no arquivo H2 e poluição de `stdout` por logs). O modo `SYNC` alinha-se ao modelo bloqueante de Spring WebMVC + JPA. |
+| **ADR-01** | Transporte MCP `STREAMABLE` + `SYNC` em `/mcp` | `spring-ai-starter-mcp-server-webmvc` com `protocol: STREAMABLE` e `type: SYNC` em `application.yml`, complementado por `McpSseHeaderFlushFilter` | Compatível com Antigravity IDE e MCP Inspector. Evita HTTP+SSE legado (depreciado) e evita STDIO (que gera conflitos de lock no arquivo H2 e poluição de `stdout` por logs). O modo `SYNC` alinha-se ao modelo bloqueante de Spring WebMVC + JPA, e o `McpSseHeaderFlushFilter` força `flushBuffer()` quando `GET /mcp` abre o stream SSE assíncrono sem bytes iniciais, evitando que o Tomcat retenha os headers indefinidamente e bloqueie clientes MCP. |
 | **ADR-02** | Backend 100% determinístico (sem LLM externo) | `Incident`, `TextNormalizer`, `IncidentService.scoreResolvedIncident`, `RunbookService.scoreRunbook` | Garante previsibilidade, testes reproduzíveis em milissegundos, custo zero de inferência no servidor e ausência de chaves de API no backend. A IA atua exclusivamente como cliente MCP. |
 | **ADR-03** | `open-in-view: false`, paginação em 2 etapas e `GROUP BY` | `application.yml`, `IncidentService.listOpenIncidents`, `IncidentRepository.findOpenIncidentIds` + `findAllWithTagsByIdIn`, `DiagnosticEntryRepository.countByIncidentIds` | Evita manter conexões JDBC abertas fora de `@Transactional` e impede vazamento de entidades JPA para a camada MCP. A paginação em 2 etapas (IDs ordenados via `CASE` no banco → `LEFT JOIN FETCH i.tags` apenas para os IDs da página) evita `HHH90003004` (paginação em memória), enquanto a contagem em lote via `GROUP BY` elimina consultas N+1. |
 | **ADR-04** | Parsing seguro com `SafeConstructor` e leitura direta do disco | `RunbookParser` (`new Yaml(new SafeConstructor(new LoaderOptions()))`) e `RunbookService` (`^[a-z0-9-]+$`, `normalize()`, `toRealPath()`) | Bloqueia desserialização arbitrária em YAML e previne *path traversal* (inclusive via symlinks/case mismatch). Ler direto do disco a cada chamada permite adicionar/editar runbooks `.md` sem reiniciar o servidor, ignorando arquivos corrompidos com log `WARN` sem afetar os demais. |

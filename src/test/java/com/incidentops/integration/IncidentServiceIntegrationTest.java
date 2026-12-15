@@ -21,10 +21,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,6 +39,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest
 @ActiveProfiles("test")
 class IncidentServiceIntegrationTest {
+
+    private static final Map<String, String> INITIAL_DATA_SNAPSHOT = snapshotDataDirectory();
 
     @Autowired
     private IncidentService incidentService;
@@ -42,6 +51,9 @@ class IncidentServiceIntegrationTest {
     @Autowired
     private DiagnosticEntryRepository diagnosticEntryRepository;
 
+    @Autowired
+    private DataSource dataSource;
+
     @BeforeEach
     void cleanDatabase() {
         diagnosticEntryRepository.deleteAll();
@@ -49,7 +61,7 @@ class IncidentServiceIntegrationTest {
     }
 
     @Test
-    void fullIncidentLifecycleDuplicateProtectionAndTerminalResolvedState() {
+    void fullIncidentLifecycleDuplicateProtectionAndTerminalResolvedState() throws Exception {
         // 1. Create incident with mixed-case / duplicated / blank tags
         IncidentSummaryResponse created = incidentService.createIncident(
                 "Falha ao processar pedidos",
@@ -194,11 +206,34 @@ class IncidentServiceIntegrationTest {
                 .extracting(ex -> ((IncidentOpsException) ex).getErrorCode())
                 .isEqualTo(ErrorCode.INCIDENT_ALREADY_RESOLVED);
 
-        // 11. Resolved incident no longer appears in listOpenIncidents and ./data was never created
+        // 11. Resolved incident no longer appears in listOpenIncidents and ./data was never created or modified
         OpenIncidentsResponse openAfterResolve = incidentService.listOpenIncidents(null, null, null);
         assertThat(openAfterResolve.totalOpen()).isZero();
         assertThat(openAfterResolve.incidents()).isEmpty();
-        assertThat(Files.exists(Path.of("data"))).isFalse();
+        try (Connection connection = dataSource.getConnection()) {
+            assertThat(connection.getMetaData().getURL()).startsWith("jdbc:h2:mem:");
+        }
+        assertThat(snapshotDataDirectory()).isEqualTo(INITIAL_DATA_SNAPSHOT);
+    }
+
+    private static Map<String, String> snapshotDataDirectory() {
+        Path dataDir = Path.of("data");
+        if (!Files.exists(dataDir)) {
+            return null;
+        }
+        Map<String, String> snapshot = new TreeMap<>();
+        try (Stream<Path> paths = Files.walk(dataDir)) {
+            for (Path path : paths.toList()) {
+                long size = Files.isRegularFile(path) ? Files.size(path) : -1L;
+                snapshot.put(
+                        dataDir.relativize(path).toString(),
+                        Files.getLastModifiedTime(path).toInstant() + ":" + size
+                );
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to snapshot ./data directory", ex);
+        }
+        return snapshot;
     }
 
     @Test
